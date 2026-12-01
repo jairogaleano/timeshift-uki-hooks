@@ -1,6 +1,5 @@
 # Artefactos de makepkg / AUR
 *.pkg.tar.*
-!*.pkg.tar.*
 src/
 pkg/
 timeshift-uki-hooks-git/

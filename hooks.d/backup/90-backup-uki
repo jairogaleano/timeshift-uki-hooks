@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# Timeshift UKI Hooks - Backup Script (v3.11.4)
+# Timeshift UKI Hooks - Backup Script (v3.11.8)
 # Copyright (C) 2026 Jairo Galeano
 #
 # This program is free software: you can redistribute it and/or modify
@@ -89,8 +89,12 @@ load_conf() {
         return 0
     }
     # Permisos: rechazar si grupo u otros tienen escritura.
-    # Normalizar a 4 digitos con ceros a la izquierda: stat -c %a omite ceros.
-    perms=$(printf '%04d' "$perms")
+    # Normalizar a 4 digitos con ceros a la izquierda como cadena (printf '%04d'
+    # podría interpretar valores con ceros iniciales como octal).
+    [ -n "$perms" ] || return 0
+    while [ "${#perms}" -lt 4 ]; do
+        perms="0$perms"
+    done
     # Los dos últimos dígitos son grupo y otros.
     local g="${perms:2:1}"
     local o="${perms:3:1}"
@@ -118,15 +122,19 @@ load_conf() {
             continue
         }
         # Quitar espacios alrededor de clave y valor (ambos lados)
-        key="${key//[[:space:]]/}"
-        val="${val//[[:space:]]/}"
+        key="${key#"${key%%[![:space:]]*}"}"
+        key="${key%"${key##*[![:space:]]}"}"
+        val="${val#"${val%%[![:space:]]*}"}"
+        val="${val%"${val##*[![:space:]]}"}"
         # Soportar comentario en linea: CLAVE=valor # comentario
         val="${val%%#*}"
         val="${val%"${val##*[![:space:]]}"}"
-        # Soportar export PRUNE_UKIS=false: comprobar ANTES de quitar espacios de key
+        # Soportar export PRUNE_UKIS=false: comprobar el prefijo export ANTES de
+        # quitar espacios interiores de la clave, para que exportPRUNE_UKIS no se
+        # convierta en un nombre de clave inexistente.
         [[ "$key" =~ ^export[[:space:]]+(.+)$ ]] && key="${BASH_REMATCH[1]}"
-        # Quitar espacios de la clave tras el prefijo export
-        key="${key//[[:space:]]/}"
+        key="${key#"${key%%[![:space:]]*}"}"
+        key="${key%"${key##*[![:space:]]}"}"
         # Soportar comillas alrededor del valor: "false" o 'false'
         [[ "$val" =~ ^\"(.*)\"$ ]] && val="${BASH_REMATCH[1]}"
         [[ "$val" =~ ^\'(.*)\'$ ]] && val="${BASH_REMATCH[1]}"
@@ -158,8 +166,23 @@ load_conf() {
 CONF_FILE="${TSUKI_CONF_FILE:-/etc/timeshift/uki-hooks.conf}"
 load_conf "$CONF_FILE"
 # Las variables de entorno TSUKI_* tienen la última palabra.
-PRUNE_OLD_UKIS="${TSUKI_PRUNE_OLD_UKIS:-$PRUNE_OLD_UKIS}"
-PRUNE_ESP_UKIS="${TSUKI_PRUNE_ESP_UKIS:-$PRUNE_ESP_UKIS}"
+# Normalizar booleanos: aceptar true/false en mayúsculas o minúsculas.
+# Sin valor (variable no definida) no hay nada que normalizar: se conserva lo
+# que haya cargado el fichero de configuracion. Con un valor invalido se
+# DESACTIVA (false), igual que load_conf, para que el fallback sea siempre
+# conservador en la operacion destructiva.
+normalize_bool() {
+    local var_name="$1" var_value="${2:-}"
+    [ -z "$var_value" ] && return 0
+    case "${var_value,,}" in
+        true)  printf -v "$var_name" "true" ;;
+        false) printf -v "$var_name" "false" ;;
+        *)     log "WARN" "ukiconf: valor invalido para $var_name='$var_value', se desactiva"
+               printf -v "$var_name" "false" ;;
+    esac
+}
+normalize_bool PRUNE_OLD_UKIS "${TSUKI_PRUNE_OLD_UKIS:-}"
+normalize_bool PRUNE_ESP_UKIS "${TSUKI_PRUNE_ESP_UKIS:-}"
 
 # Kernel en ejecucion. Se resuelve aqui (no dentro de compute_current_ukis)
 # porque prune_esp_stale_ukis tambien lo necesita y se ejecuta antes.
@@ -192,7 +215,14 @@ own_uki_kver() {
 # (ESP o XBOOTLDR) para evitar confusion con USBs
 is_valid_boot_partition() {
     local mount_point="$1"
-    local dev
+    local dev fstype
+    # Excluir autofs (systemd-1), que findmnt devuelve cuando el punto de montaje
+    # esta en /etc/fstab con x-systemd.automount o lo gestiona
+    # systemd-gpt-auto-generator. NO se filtra por tipo de filesystem: una
+    # XBOOTLDR valida puede ser ext4 (la especificacion UEFI lo permite).
+    fstype=$(findmnt -no FSTYPE "$mount_point" 2>/dev/null | head -1)
+    [ -z "$fstype" ] && return 1
+    [ "$fstype" = "autofs" ] && return 1
     dev=$(findmnt -no SOURCE "$mount_point" 2>/dev/null | head -1)
     [ -z "$dev" ] && return 1
 
@@ -234,7 +264,9 @@ detect_uki_dir() {
         fi
     done
     local esp
-    esp=$(findmnt -rno TARGET -t vfat 2>/dev/null | while IFS= read -r mnt; do
+    # Enumerar TODOS los puntos de montaje (no solo vfat): una XBOOTLDR valida
+    # puede ser ext4. is_valid_boot_partition descarta lo que no sea ESP/XBOOTLDR.
+    esp=$(findmnt -rno TARGET 2>/dev/null | while IFS= read -r mnt; do
         if [ -d "$mnt/EFI/Linux" ] && is_valid_boot_partition "$mnt"; then
             echo "$mnt"
             break
@@ -552,7 +584,8 @@ cleanup_tmp() {
     local f
     if [ ${#TMP_FILES[@]} -gt 0 ]; then
         for f in "${TMP_FILES[@]}"; do
-            [ -e "$f" ] && rm -f "$f" 2>/dev/null
+            [ -e "$f" ] || continue
+            rm -f "$f" 2>/dev/null || true
         done
     fi
     return 0

@@ -48,7 +48,7 @@ A diferencia de `prune_stale_ukis` (que opera sobre el destino), esta purga oper
 |---|---|
 | Normal (snapshot periodico) | Copia solo UKIs cambiados a `uki-backup/` (vivo y dentro del snapshot). El snapshot contiene modulos + UKI consistentes. |
 | Sin cambios entre snapshots | Omite copia (SHA256 match). Cero I/O innecesario. |
-| ESP montada en `/boot`, `/efi` o `/boot/efi` | Detecta dinamicamente con `findmnt -t vfat` + `EFI/Linux`. |
+| ESP montada en `/boot`, `/efi` o `/boot/efi` | Detecta dinamicamente con `findmnt -rno TARGET` + `EFI/Linux` + `is_valid_boot_partition()` (descarta `autofs` y valida `PARTTYPE` ESP/XBOOTLDR). |
 | Sin UKIs en ESP | Log WARN y sale con 0 (no bloquea el snapshot). |
 | `TS_SNAPSHOT_PATH` no exportado o layout desconocido | Copia solo al sistema vivo y emite WARN (compatibilidad hacia atras). |
 | UKIs de kernels desinstalados en la ESP | Se purgan antes de inventariar (`PRUNE_ESP_UKIS`). Log `Pruned UKI de la particion de arranque (kernel <kver> no instalado)`. |
@@ -63,7 +63,7 @@ Se ejecuta **despues** de restaurar un snapshot. Recupera los UKIs de `uki-backu
 
 Por cada UKI respaldado verifica su checksum SHA256 contra el `.sha256` acompanante. Si coincide el checksum y ya existe un UKI identico en el destino, lo salta. Si no, copia atomicamente: escribe a un archivo temporal con `mktemp`, verifica, luego `mv`. Verifica el espacio disponible en ESP calculando en tiempo de ejecucion lo que hace falta: `ESP_MIN_FREE_MB` (20 MB de margen) mas el tamano real de los UKIs a restaurar (v3.5; hasta v3.4 era un umbral fijo de 50 MB, menor que un UKI tipico, por lo que el aviso no podia dispararse). Usa `trap cleanup EXIT` para restaurar el modo RO original o desmontar la ESP si el script aborta a mitad (checksum falla, cp falla, signal).
 
-**Pruning (v3.2):** tras la copia, si `PRUNE_UKIS=true` (default), sincroniza la particion de arranque con el snapshot: elimina todo `.efi` del directorio `EFI/Linux` que **no exista** en el respaldo (y las rotaciones `.bak`). Es imprescindible con el layout `kernel-install` (`layout=uki`), donde conviven multiples UKIs versionados (`<machine-id>-<kver>.efi`): si quedara un UKI de un kernel mas nuevo cuyo `usr/lib/modules` ya no existe en el root restaurado, el arranque fallaria (mismatch kernel/modulos).
+**Pruning (v3.2):** tras la copia, si `PRUNE_UKIS=true` (default), sincroniza la particion de arranque con el snapshot: elimina los UKIs versionados `<machine-id>-<kver>.efi` cuyos modulos no existen en el root restaurado (`/usr/lib/modules/<kver>`). Es imprescindible con el layout `kernel-install` (`layout=uki`), donde conviven multiples UKIs versionados: si quedara un UKI de un kernel mas nuevo cuyo `usr/lib/modules` ya no existe en el root restaurado, el arranque fallaria (mismatch kernel/modulos).
 
 ### Cobertura de escenarios
 
@@ -71,7 +71,7 @@ Por cada UKI respaldado verifica su checksum SHA256 contra el `.sha256` acompana
 |---|---|
 | **Normal**: restauracion desde el sistema arrancado | ESP ya montada en `/boot` o `/efi`. Restaura solo UKIs distintos. |
 | **Falla tras actualizacion de kernel**: el usuario restaura un snapshot anterior para revertir | El hook coloca en la ESP los UKIs de la version anterior (los que estaban en el snapshot). Al reiniciar, kernel + modulos + UKI estan sincronizados. |
-| **Peor caso: sistema no arranca** (kernel corrupto, UKI danado, Secure Boot falla) | El usuario arranca desde un Live USB, monta su particion Btrfs, hace chroot, ejecuta Timeshift restore. El hook detecta el chroot con `detect_chroot()` (solo para registrarlo en el log: las rutas `/boot`, `/efi` y `/boot/efi` ya se resuelven dentro del chroot, no hay nada que ajustar), resuelve la ESP con `findmnt -t vfat` (requiere que este montada en el chroot) y restaura los UKIs. El usuario sale del chroot, reinicia y el sistema arranca con la version anterior. |
+| **Peor caso: sistema no arranca** (kernel corrupto, UKI danado, Secure Boot falla) | El usuario arranca desde un Live USB, monta su particion Btrfs, hace chroot, ejecuta Timeshift restore. El hook detecta que esta en un chroot (las rutas `/boot`, `/efi` y `/boot/efi` ya se resuelven dentro del chroot, no hay nada que ajustar), resuelve la ESP con `findmnt -rno TARGET` + `is_valid_boot_partition()` (requiere que este montada en el chroot) y restaura los UKIs. El usuario sale del chroot, reinicia y el sistema arranca con la version anterior. |
 | **ESP montada RO** | Detecta `findmnt -O ro`, remonta RW, restaura; el trap EXIT devuelve a RO. |
 | **Layout kernel-install** (`layout=uki`, v3.2) | El backup captura **solo el UKI del kernel en ejecucion** (`EFI/Linux/<machine-id>-<kver>.efi` con `kver == uname -r`, v3.3) y purga de la ESP los de kernels ya desinstalados (v3.5). El restore copia los del snapshot y **elimina los obsoletos** (los que no estan en el respaldo), dejando la ESP identica al snapshot. |
 | **Restauracion de un snapshot viejo** | Si en la ESP habia UKIs de kernels mas nuevos (cuyos modulos ya no existen en el root restaurado), el prune los elimina. Evita el fallo "unknown filesystem type" en boot. |
@@ -85,17 +85,11 @@ Por cada UKI respaldado verifica su checksum SHA256 contra el `.sha256` acompana
 Restore Timeshift
        |
        v
-detect_chroot()  [v3.0: fallback sin systemd-detect-virt]
-  +- namespaces PID diferentes? -> log INFO (no cambia ninguna ruta)
-  +- /.dockerenv existe?        -> log INFO
-  +- /proc/1/cgroup container?  -> log INFO
-       |
-       v
 resolve_esp_mount()
   +- ?/boot montado Y con EFI/Linux?     -> si -> TARGET_MNT=/boot
   +- ?/efi montado Y con EFI/Linux?      -> si -> TARGET_MNT=/efi
   +- ?/boot/efi montado Y con EFI/Linux? -> si -> TARGET_MNT=/boot/efi
-  +- ?findmnt vfat con EFI/Linux? -> si -> is_valid_boot_partition()? -> si -> TARGET_MNT=resultado
+  +- ?findmnt -rno TARGET con EFI/Linux? -> si -> is_valid_boot_partition()? -> si -> TARGET_MNT=resultado
   +- NO -> intenta montar /boot /efi /boot/efi
               |
               v
@@ -141,7 +135,7 @@ resolve_esp_mount()
             v
      detect_uki_dir()   [TSUKI_UKI_DIR tiene prioridad, solo para tests]
   +- /boot/EFI/Linux -> ?/efi/EFI/Linux -> ?/boot/efi/EFI/Linux
-  +- NO -> findmnt -t vfat + is_valid_boot_partition() (ESP o XBOOTLDR)
+  +- NO -> findmnt -rno TARGET + is_valid_boot_partition() (ESP o XBOOTLDR)
   +- nada -> WARN y exit 0
             |
             v

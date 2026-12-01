@@ -4,6 +4,27 @@ Todas las versiones significativas de este proyecto. Formato basado en [Keep a C
 
 ---
 
+## [3.11.8] - 2026-11-20
+
+### Fixed
+- **`load_conf()` — normalización de `perms` sin `printf '%04d'`:** el formateo numérico interpretaba como octal cualquier valor con cero inicial (y podía devolver cadena vacía). Ahora el relleno a 4 dígitos se hace sobre la cadena con un bucle `while`, y si `stat` no devuelve nada se omite la comprobación.
+- **`load_conf()` — recorte de espacios que ya no borra los interiores:** un valor con espacios (`CLAVE=valor con espacios`) se respeta; antes `${var//[[:space:]]/}` eliminaba *todos* los espacios, no solo los de los extremos. El prefijo `export` se comprueba antes de recortar la clave y, tras quitarlo, solo se recortan los extremos.
+- **`normalize_bool()` para los booleanos de entorno (`TSUKI_PRUNE_*`):**
+  - Variable **no definida o vacía**: no se avisa y se conserva lo que cargó el fichero de configuración. Antes se emitía un `WARN` falso (`valor invalido para PRUNE_OLD_UKIS=''`) en cada ejecución.
+  - Valor **inválido** (p. ej. `yes` o `1`; `TRUE`/`False` sí valen): `WARN` y se **desactiva** (`false`), el mismo criterio que aplica `load_conf`, para que el fallback sea siempre conservador en la operación destructiva.
+- **`is_valid_boot_partition()` / `detect_uki_dir()` / `resolve_esp_mount()` — filtro por `FSTYPE` en vez de `-t vfat`:** se descarta `autofs` (`systemd-1`) leyendo `findmnt -no FSTYPE`, y la enumeración de candidatas recorre **todos** los puntos de montaje. Así una XBOOTLDR en **ext4** (permitida por la especificación UEFI) se detecta; el filtro definitivo sigue siendo `PARTTYPE` de `lsblk` (ESP/XBOOTLDR).
+- **`cleanup_tmp()` en `90-backup-uki`:** `[ -e "$f" ] || continue` + `rm -f "$f" 2>/dev/null || true`, para que un temporal ya desaparecido o un `rm` fallido no aborte con `set -e`.
+
+## [3.11.7] - 2026-11-20
+
+### Fixed
+- **`cleanup()` en `90-restore-uki`: desmonta en orden inverso (LIFO).** Si se montaron primero `/boot` y luego `/boot/efi`, al salir se intentaba desmontar `/boot` primero, fallando con `target is busy` y dejando `/boot/efi` montado. Ahora se itera en orden inverso para desmontar primero lo último que se montó.
+
+## [3.11.5] - 2026-11-20
+
+### Fixed
+- **load_conf(): `export CLAVE=valor` corregido (parche de revisión de Gemini-hydrogen).** Se eliminó el `key="${key//[[:space:]]/}"` que se ejecutaba ANTES de comprobar el prefijo `export`, convirtiendo `export PRUNE_UKIS` en `exportPRUNE_UKIS` y descartándolo como clave desconocida. Ahora la comprobación de `export` se hace ANTES de quitar espacios de la clave, y solo después se limpian espacios sobrantes.
+
 ## [3.11.4] - 2026-11-20
 
 ### Fixed

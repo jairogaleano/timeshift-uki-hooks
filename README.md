@@ -1,4 +1,4 @@
-# Timeshift UKI Hooks v3.11.4
+# Timeshift UKI Hooks v3.11.8
 
 Sistema de hooks para **Timeshift** que respalda y restaura imágenes **UKI (Unified Kernel Images)** en sistemas con **Btrfs + Secure Boot**.
 
@@ -216,8 +216,8 @@ ls -la /etc/timeshift/restore-hooks.d/90-restore-uki
 # Verificar respaldo actual
 ls -la /etc/timeshift/uki-backup/
 
-# Verificar ESP montada
-findmnt -t vfat
+# Verificar partición de arranque (ESP/XBOOTLDR) montada
+findmnt /boot /efi /boot/efi 2>/dev/null
 ```
 
 ### Ejemplo de flujo completo
@@ -278,7 +278,7 @@ Como coexisten **múltiples versiones de kernel a la vez**, al restaurar un snap
 
 - El **backup hook** (v3.3) respalda **solo el UKI vigente** — el del kernel actualmente en ejecución (`uname -r`) — y lo escribe **dentro del snapshot recién creado** (vía `TS_SNAPSHOT_PATH`), dejando cada snapshot autocontenido. Con `PRUNE_OLD_UKIS=true` (por defecto) además **purga del respaldo** los `.efi` que no corresponden al kernel actual: versiones anteriores de UKIs kernel-install y el preset clásico `arch-linux.efi` (legacy tras el cambio a kernel-install). Así cada snapshot viaja solo con su UKI y al restaurar se devuelve exactamente el del momento de la snapshot.
 - El **backup hook** (v3.5) purga además la **propia partición de arranque**: `kernel-install` no borra los UKIs de kernels que se desinstalan, así que `/boot/EFI/Linux` se llenaba de UKIs muertos que, con autodetección de systemd-boot, aparecían como entradas extra en el menú de arranque. Con `PRUNE_ESP_UKIS=true` (por defecto) se eliminan los UKIs versionados `<machine-id>-<kver>.efi` cuyo kernel ya no tiene `/usr/lib/modules/<kver>`. Nunca toca el UKI del kernel en ejecución, ni los de kernels instalados que no estén en ejecución, ni el preset clásico `arch-linux.efi` (sin versión en el nombre no hay nada que decidir).
-- El **restore hook** (v3.3) hace **sync inverso**: además de copiar los UKIs del snapshot, **elimina de la partición de arranque cualquier `.efi` que no esté en el snapshot** (`PRUNE_UKIS=true`). Si quedara un UKI de un kernel más nuevo (cuyos módulos ya no existen en el root restaurado), el sistema fallaría al arrancar — exactamente el problema de "unknown filesystem type" tras una actualización.
+- El **restore hook** (v3.3) hace **sync inverso**: además de copiar los UKIs del snapshot, **elimina de la partición de arranque los UKIs versionados `<machine-id>-<kver>.efi` que no estén en el snapshot** (`PRUNE_UKIS=true`). Si quedara un UKI de un kernel más nuevo (cuyos módulos ya no existen en el root restaurado), el sistema fallaría al arrancar — exactamente el problema de "unknown filesystem type" tras una actualización. Desde v3.11.8 solo se tocan nombres versionados: un `arch-linux.efi`, `rescue.efi` u otro UKI sin versión en el nombre nunca se borra.
 
 > **Nota sobre el nombre del kernel**: `uname -r` es el kernel **en ejecución**, no el instalado. Si actualizas el kernel y no reinicias, una segunda transacción de pacman creará un snapshot cuyo UKI de respaldo es el del kernel antiguo. El UKI nuevo no se pierde (está en la ESP y se regenera con `kernel-install`), pero ese snapshot no lo incluye.
 
@@ -310,13 +310,13 @@ sudo kernel-install --boot-path=/boot --esp-path=/efi add \
 
 ## ⚙️ Configuración
 
-Ambos hooks se configuran editando las constantes de la cabecera de cada script.
+Ambos hooks leen su configuración desde `/etc/timeshift/uki-hooks.conf` (ver más abajo). Los valores por defecto están definidos en la cabecera de cada script, pero se sobrescriben por el fichero de configuración y las variables de entorno `TSUKI_*`.
 
 | Variable | Hook | Por defecto | Efecto |
 |---|---|---|---|
 | `PRUNE_OLD_UKIS` | backup | `true` | Purga del respaldo los UKIs que no son del kernel en ejecución |
 | `PRUNE_ESP_UKIS` | backup | `true` | Purga de la partición de arranque los UKIs cuyo kernel ya no está instalado |
-| `PRUNE_UKIS` | restore | `true` | Sincroniza la partición de arranque con el snapshot restaurado (elimina los UKIs que no están en él) |
+| `PRUNE_UKIS` | restore | `true` | Elimina de la partición de arranque los UKIs versionados cuyos módulos no existen en el root restaurado |
 | `ESP_MIN_FREE_MB` | restore | `20` | Margen libre que se quiere dejar en la ESP tras restaurar |
 
 Estas cuatro constantes se leen desde `/etc/timeshift/uki-hooks.conf` si existe (se instala junto con los hooks); edita ese fichero en lugar de la cabecera de los hooks para que tus cambios no se pierdan al actualizar. El orden de prioridad es: variable de entorno `TSUKI_*` > fichero de configuración > valor por defecto.
@@ -377,15 +377,16 @@ p1  ESP     c12a7328  → /efi    ← Windows (o el bootloader), SIN UKIs
 p5  XBOOTLDR bc13c2ff → /boot   ← los UKIs de Linux aquí
 ```
 
-Si `/boot` **no** estaba montado, el hook caía en `/efi`, creaba `/efi/EFI/Linux` y escribía ahí los UKIs. Los UKIs reales de `/boot` no se restauraban y, con `PRUNE_UKIS=true`, además se borraba de esa partición los `.efi` que no estuvieran en el respaldo. El error se **persistía**, porque el `mkdir -p` dejaba el directorio ya creado para la siguiente ejecución.
+Si `/boot` **no** estaba montado, el hook caía en `/efi`, creaba `/efi/EFI/Linux` y escribía ahí los UKIs. Los UKIs reales de `/boot` no se restauraban y, con `PRUNE_UKIS=true`, además se borraba de esa partición los `.efi` cuyos módulos no existían en el root restaurado. El error se **persistía**, porque el `mkdir -p` dejaba el directorio ya creado para la siguiente ejecución.
 
 > **El caso más probable era el chroot de un Live USB** (el "peor caso" que describe [ARCHITECTURE.md](ARCHITECTURE.md)): ahí es fácil montar `/efi` por costumbre y olvidar `/boot`.
 
 **Cómo comprobar tu máquina:**
 
 ```bash
-# La partición de los UKIs es la única vfat con un EFI/Linux con contenido
-findmnt -t vfat -o TARGET,SOURCE
+# La partición de los UKIs es la que tiene un EFI/Linux con contenido
+# (PARTTYPE c12a7328... = ESP, bc13c2ff... = XBOOTLDR; puede ser vfat o ext4)
+findmnt -o TARGET,SOURCE,FSTYPE,PARTTYPE
 sudo ls -d /boot/EFI/Linux /efi/EFI/Linux 2>&1   # solo debe existir el correcto
 ```
 
@@ -438,7 +439,7 @@ sha256sum /boot/EFI/Linux/c2224fef-*-7.1.8-arch1-3.efi | awk '{print $1}'
 El restore hook, antes de copiar, calcula el SHA-256 de cada UKI respaldado y lo compara con su `.sha256`:
 - Si **coincide** → restaura (o salta si el destino ya es idéntico, evitando escrituras innecesarias a la ESP).
 - Si **no coincide** → aborta con `ERROR: Checksum falló` (posible corrupción del respaldo).
-- Si **falta** el `.sha256` → avisa con `WARN` y continúa sin verificación (no bloquea la restauración).
+- Si **falta** el `.sha256` → aborta con `ERROR` y no restaura ningún UKI (falla cerrado).
 
 Los `.sha256` huérfanos (sin su UKI asociado) se limpian automáticamente en cada ejecución del hook.
 
@@ -498,11 +499,43 @@ Si las *user namespaces* estuvieran deshabilitadas, el test **falla** en lugar d
 
 ---
 
+## ⚠️ Casos borde y consideraciones
+
+### Multi-kernel (linux + linux-lts) con `PRUNE_OLD_UKIS=true`
+El diseño de los hooks es asimétrico por diseño:
+- **Backup hook** (`PRUNE_OLD_UKIS=true`): respalda en el snapshot **solo el UKI del kernel en ejecución** (`uname -r`).
+- **Restore hook** (`PRUNE_UKIS=true`): conserva en la ESP cualquier UKI cuyos módulos existan en el root restaurado (`/usr/lib/modules/<kver>`).
+
+Consecuencia: si tienes `linux` y `linux-lts`, actualizas ambos paquetes y luego restauras un snapshot anterior, el restore hook podrará el UKI de `linux-lts` (porque sus módulos no están en el snapshot antiguo) y no tendrá el UKI viejo de `linux-lts` en el snapshot para restaurarlo. El sistema arrancará con `linux`, pero la entrada de `linux-lts` desaparecerá hasta regenerar su UKI.
+
+**Recomendación:** en sistemas con múltiples kernels, usa `PRUNE_OLD_UKIS=false` en `/etc/timeshift/uki-hooks.conf` para conservar todos los UKIs en los snapshots.
+
+### Snapshots Btrfs en modo solo lectura (ro)
+El backup hook asume que el snapshot en `$TS_SNAPSHOT_PATH/@` es de lectura-escritura (rw), que es el comportamiento estándar de Timeshift. Si un usuario o herramienta externa cambia el snapshot a modo solo lectura (`ro`), el backup hook fallará al escribir dentro del snapshot. Asegúrate de que los snapshots de Timeshift estén en modo rw para que los hooks funcionen correctamente.
+
+### Espacio en ESP antes de podar (restore)
+En particiones EFI pequeñas (p. ej. 100–260 MB compartidas con Windows) que tengan varios UKIs acumulados, el Paso 5 del restore hook calcula el espacio libre **antes** de que el Paso 7 (pruning) libere espacio borrando UKIs obsoletos. Si la ESP no tiene margen suficiente antes de podar, el restore abortará aunque tras la poda habría espacio de sobra. El poda **no** se mueve antes de la copia por diseño (borrar antes de verificar que la copia funciona es peligroso).
+
+---
+
 ## 📄 Changelog
 
 Para el historial completo de cambios, ver [CHANGELOG.md](CHANGELOG.md).
 
-### v3.11.4 (Última versión)
+### v3.11.8 (Última versión)
+- **`load_conf()` — normalización de `perms` sin `printf '%04d'`:** el relleno a 4 dígitos se hace ahora sobre la cadena con un bucle `while`, porque el formateo numérico interpretaba como octal cualquier valor con cero inicial.
+- **`load_conf()` — recorte de espacios que ya no borra los interiores:** `CLAVE=valor con espacios` se respeta; el prefijo `export` se comprueba antes de recortar la clave.
+- **`normalize_bool()` para los booleanos de entorno (`TSUKI_PRUNE_*`):** sin variable definida ya no se emite un `WARN` falso; con un valor inválido se avisa y se **desactiva** (`false`), igual que `load_conf`.
+- **`is_valid_boot_partition()` / `detect_uki_dir()` / `resolve_esp_mount()` — filtro por `FSTYPE` en vez de `-t vfat`:** se descarta `autofs` y se enumeran todos los montajes, de modo que una XBOOTLDR en **ext4** también se detecta (el filtro definitivo sigue siendo `PARTTYPE` de `lsblk`).
+- **`cleanup_tmp()` en `90-backup-uki`:** `[ -e "$f" ] || continue` + `|| true`, para no abortar con `set -e` si el temporal ya no existe.
+
+### v3.11.7
+- **`cleanup()` en `90-restore-uki`: desmonta en orden inverso (LIFO).** Si se montaron primero `/boot` y luego `/boot/efi`, al salir se intentaba desmontar `/boot` primero, fallando con `target is busy` y dejando `/boot/efi` montado.
+
+### v3.11.5
+- **load_conf(): `export CLAVE=valor` corregido.** La comprobación del prefijo `export` se hace ANTES de recortar la clave; antes `export PRUNE_UKIS` se convertía en `exportPRUNE_UKIS` y se descartaba como clave desconocida.
+
+### v3.11.4
 - **load_conf() endurecido (parche de revisión de Gemini-hydrogen):**
   - Comprobación explícita de symlinks: `[ -L "$conf_file" ] || [ ! -f "$conf_file" ]` rechaza symlinks válidos a archivos regulares, no solo los rotos.
   - Validación de `TSUKI_ESP_MIN_FREE_MB`: usa `10#$val` para evitar interpretación octal (08, 09).
