@@ -1,4 +1,4 @@
-# Timeshift UKI Hooks v3.11.8
+# Timeshift UKI Hooks v3.11.9
 
 Sistema de hooks para **Timeshift** que respalda y restaura imágenes **UKI (Unified Kernel Images)** en sistemas con **Btrfs + Secure Boot**.
 
@@ -476,10 +476,10 @@ Este proyecto se integra directamente con el sistema de registros de **Timeshift
 
 Cada `push` a `main` ejecuta [`.github/workflows/ci.yml`](.github/workflows/ci.yml), que comprueba:
 
-1. **Sintaxis**: `bash -n` sobre `install.sh`, ambos hooks y los dos tests.
+1. **Sintaxis**: `bash -n` sobre `install.sh`, ambos hooks y los siete tests.
 2. **ShellCheck** en nivel `warning` (sin excepciones: el nivel está limpio).
 3. **Coherencia de versión**: `VERSION` es la única fuente de verdad y la CI falla si `README.md`, `CHANGELOG.md`, ambos hooks o `install.sh` no la declaran igual. Antes la versión se escribía a mano en cada fichero y ya había derivado (el título del README se quedó en v3.2 mientras el código iba por v3.4).
-4. **Tests**: [`tests/smoke.sh`](tests/smoke.sh) (backup hook) + [`tests/boot-partition.sh`](tests/boot-partition.sh) (restore hook), que es el que invoca al primero.
+4. **Tests**: [`tests/smoke.sh`](tests/smoke.sh) (backup hook) + [`tests/boot-partition.sh`](tests/boot-partition.sh) (restore hook), que es el que invoca al primero, más `conf.sh`, `env-bools.sh`, `backup-multiboot.sh`, `restore-multiboot.sh` y `shared-functions.sh`.
 
 ```bash
 ./tests/smoke.sh          # ejecuta los dos
@@ -492,6 +492,8 @@ Cada `push` a `main` ejecuta [`.github/workflows/ci.yml`](.github/workflows/ci.y
 **`tests/backup-multiboot.sh`** (11 comprobaciones) prueba el backup hook con UKIs de otra instalación en la ESP, la purga del snapshot (sin `skip_prune`) y la reparación de `.sha256` ausente o erróneo.
 
 **`tests/restore-multiboot.sh`** (6 comprobaciones, en user+mount namespace) prueba el restore hook con UKIs de otra instalación en la ESP compartida y el chequeo de espacio cuando no hay nada que escribir.
+
+**`tests/shared-functions.sh`** es una guarda estructural, no funcional. Los dos hooks duplican a propósito seis funciones (`log`, `load_conf`, `normalize_bool`, `own_uki_kver`, `is_valid_boot_partition`, `is_boot_partition_dir`) porque **cada hook debe poder ejecutarse solo desde un chroot**, sin dependencias externas (ver `ARCHITECTURE.md`). La duplicación ya costó bugs en los que una copia se arreglaba y la otra no, así que el test compara las funciones **byte a byte** entre los dos hooks y falla si divergen. La única diferencia admitida es la etiqueta de `log()` (`[UKI Backup Hook]` / `[UKI Restore Hook]`), y se comprueba normalizándola. Además enumera las funciones de cada hook y falla si aparece una función común nueva sin declarar, e **inyecta una divergencia de prueba** para demostrar que el comparador sabe fallar.
 
 Si las *user namespaces* estuvieran deshabilitadas, el test **falla** en lugar de saltarse en silencio: un test que se salta solo no es cobertura.
 

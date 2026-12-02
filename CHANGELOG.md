@@ -4,6 +4,22 @@ Todas las versiones significativas de este proyecto. Formato basado en [Keep a C
 
 ---
 
+## [3.11.9] - 2026-12-01
+
+### Added
+- **`tests/shared-functions.sh` — guarda mecánica contra la deriva de las funciones duplicadas.** Los dos hooks comparten seis funciones (`log`, `load_conf`, `normalize_bool`, `own_uki_kver`, `is_valid_boot_partition`, `is_boot_partition_dir`) que están **duplicadas a propósito**: cada hook debe poder ejecutarse solo desde un chroot, sin dependencias externas (ver `ARCHITECTURE.md`). Esa duplicación ya costó bugs en los que una copia se arreglaba y la otra no, así que ahora el CI lo comprueba en vez de confiar en la revisión manual:
+  - Las cinco funciones sin diferencia semántica deben ser **idénticas byte a byte** entre `90-backup-uki` y `90-restore-uki`.
+  - `log()` es la **única** excepción admitida, y solo por la etiqueta (`[UKI Backup Hook]` frente a `[UKI Restore Hook]`): se compara normalizando la etiqueta, no ignorando la función.
+  - El test también enumera las funciones de cada hook y **falla si aparece una función común nueva que no esté declarada** en la lista, para que la guarda no se quede obsoleta.
+  - Incluye una **auto-comprobación**: inyecta una línea en una copia de `normalize_bool()` y exige que el comparador lo detecte. Un test de igualdad que no sabe fallar no es cobertura.
+- **CI**: `tests/shared-functions.sh` entra en `bash -n`, en ShellCheck y como paso propio (`Shared functions test`).
+
+### Fixed
+- **Comentario de `load_conf()` en `90-backup-uki` realineado** con el de `90-restore-uki` (mismo texto, distinto salto de línea). Solo cambia un comentario; el código era idéntico.
+
+### Notes
+- Cierra el punto 10 del lote 3 (deduplicación de funciones comunes). Se descartó extraerlas a `lib/common.sh` (rompe el invariante del chroot y añade un fallo silencioso «hook sin lib») y concatenarlas en el build (convierte el proyecto en scripts generados y obliga a adaptar los 6 tests, la CI, `install.sh` y los dos PKGBUILD).
+
 ## [3.11.8] - 2026-11-20
 
 ### Fixed

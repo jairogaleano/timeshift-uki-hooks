@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# Timeshift UKI Hooks - Backup Script (v3.11.8)
+# Timeshift UKI Hooks - Backup Script (v3.11.9)
 # Copyright (C) 2026 Jairo Galeano
 #
 # This program is free software: you can redistribute it and/or modify
@@ -130,8 +130,8 @@ load_conf() {
         val="${val%%#*}"
         val="${val%"${val##*[![:space:]]}"}"
         # Soportar export PRUNE_UKIS=false: comprobar el prefijo export ANTES de
-        # quitar espacios interiores de la clave, para que exportPRUNE_UKIS no se
-        # convierta en un nombre de clave inexistente.
+        # quitar espacios interiores de la clave, para que exportPRUNE_UKIS no
+        # se convierta en un nombre de clave inexistente.
         [[ "$key" =~ ^export[[:space:]]+(.+)$ ]] && key="${BASH_REMATCH[1]}"
         key="${key#"${key%%[![:space:]]*}"}"
         key="${key%"${key##*[![:space:]]}"}"
